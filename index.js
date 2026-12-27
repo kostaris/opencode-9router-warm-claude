@@ -2,8 +2,7 @@ import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-const BASE = "http://router.test:1234"
-const ENDPOINT = `${BASE}/v1/chat/completions`
+const CHAT_PATH = "/v1/chat/completions"
 const HORIZON = 15 * 60_000 // earlier combo entries must stay unavailable this long
 const PROVIDERS = new Map([["cc", "claude"], ["cx", "codex"], ["ag", "antigravity"]])
 const baseModel = (model) => model.replace(/\([^()]+\)$/, "")
@@ -78,7 +77,7 @@ export default {
     if (enabled !== true) return
     const sessions = new Map() // sessionID -> latest normal request: { combo, settings, model }
     const requests = new WeakMap() // Request -> the same record, so a late reply can't update a newer one
-    const isRouter = (event) => event.model.providerID === "9router" && event.request.url === ENDPOINT
+    const isRouter = (event) => event.model.providerID === "9router" && event.request.url.endsWith(CHAT_PATH)
 
     await ctx.session.hook("http.response", (event) => {
       const record = requests.get(event.request)
@@ -107,8 +106,9 @@ export default {
         const record = sessions.get(event.sessionID)
         if (!record?.model?.startsWith("claude-")) throw new Error("last reply was not from Claude")
         const signal = AbortSignal.any([event.request.signal, AbortSignal.timeout(10_000)])
+        const base = event.request.url.slice(0, -CHAT_PATH.length) // the 9router provider's configured baseURL
         const model = await claudeTarget(record.combo, record.model, async (path) => {
-          const res = await fetch(BASE + path, { headers: { "x-9r-cli-token": dashboardToken }, signal })
+          const res = await fetch(base + path, { headers: { "x-9r-cli-token": dashboardToken }, signal })
           if (!res.ok) throw new Error(`9Router ${path} returned ${res.status}`)
           return res.json()
         })
@@ -118,7 +118,7 @@ export default {
         const headers = new Headers(event.request.headers)
         headers.delete("content-length")
         headers.set("authorization", `Bearer ${apiKey}`)
-        event.request = new Request(ENDPOINT, {
+        event.request = new Request(event.request.url, {
           method: "POST", headers, body: JSON.stringify({ ...settings, messages: body.messages, model }), signal: event.request.signal,
         })
       } catch (error) {

@@ -73,6 +73,7 @@ const skipped = async (event, reason) => {
 const realFetch = globalThis.fetch
 let data = fresh()
 globalThis.fetch = async (url, init) => {
+  assert.equal(new URL(url).origin, "http://router.test:1234")
   assert.equal(init.headers["x-9r-cli-token"], "cli-token")
   return data ? Response.json(data[new URL(url).pathname]) : new Response(null, { status: 401 })
 }

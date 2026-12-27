@@ -38,7 +38,7 @@ Both options also accept `{file:/path/to/secret}`. Keep the plugin in one place 
 
 - OpenCode doesn't label pings, so they are recognized by an exact match with `warming.prompt` in the global `opencode.json`. Overriding the prompt in a project's config isn't supported.
 - The route check is a forecast from 9Router's current state. It treats an earlier entry as unavailable only if it stays so for 15 minutes.
-- The 9Router address is a constant in `index.js`. It uses plain HTTP, so use it only on a trusted network.
+- The 9Router address comes from the normal 9Router plugin's `baseURL`; there is nothing to set here. Both credentials are sent there, so over plain HTTP use it only on a trusted network.
 - Avoid prompts like "Say nothing". 9Router treats an empty reply as a failure and tries the next model in the combo.
 
 ## Development
