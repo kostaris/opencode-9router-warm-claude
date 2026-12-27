@@ -1,34 +1,46 @@
-# Claude-only warming
+# 9router-warm-claude
 
-The existing 9Router provider plugin handles normal prompts. OpenCode schedules top-level warming at 4:45 intervals for up to 15 minutes. This plugin matches the last primary response to its exact HTTP request and checks the current combo and account quota. Unknown routing, an earlier entry that might become eligible within 15 minutes, or a different predicted model blocks the ping.
+Sends OpenCode's warming pings straight to the Claude model that 9Router last used for the session, and skips them when warming Claude would be pointless. Normal prompts are never changed.
 
-Keep the existing 9Router provider plugin. Add exactly one entry for this plugin to `plugins` in `opencode.json`. A plain `plugins/` directory is not auto-discovered by OpenCode; when installed there, use `./plugins/9router-warm-claude`. Do not also install a copy in `.opencode/plugins/`: discovery can load that copy without options and cause a duplicate plugin ID. For automatic loading across projects, put the explicit entry in global OpenCode config instead.
+## How it works
 
-Example for a standalone checkout:
+1. For each normal prompt, it reads the `model` field in 9Router's reply.
+2. When OpenCode sends a warming ping, it checks 9Router's combos, accounts and quotas.
+3. If the same Claude model would serve the next prompt, the ping goes to that `cc/...` entry, so it can't fall back to another provider. It reuses the last prompt's tools and settings, because OpenCode's pings carry a different tool list and would miss the cache. Otherwise the ping is stopped before it leaves.
+
+OpenCode owns the timer and the prompt, and only warms top-level sessions.
+
+## Setup
+
+In the global `opencode.json`, next to the normal 9Router plugin:
 
 ```jsonc
-{
-  "package": "9router-warm-claude",
-  "options": {
-    "enabled": true,
-    "apiKey": "{env:NINEROUTER_WARM_API_KEY}",
-    "dashboardToken": "{env:NINEROUTER_DASHBOARD_TOKEN}"
+"plugins": [
+  {
+    "package": "./plugins/9router-warm-claude",
+    "options": {
+      "enabled": true,
+      "apiKey": "...",         // 9Router key allowed to call the cc/ models directly
+      "dashboardToken": "..."  // 9Router CLI token (x-9r-cli-token); grants admin access
+    }
   }
-}
-```
-
-Set `warming.prompt` explicitly in the project's `opencode.json` (JSON, not JSONC). OpenCode owns the prompt and timer. The plugin matches the final user message exactly against that setting, only for transient `generate` requests. Normal chat (`primary`) is not rerouted even when the text matches. Unrecognized or ineligible 9Router `generate` requests are blocked locally, not sent to the combo. Other transient calls with the exact same prompt are indistinguishable from warming on OpenCode 2.6.7, so reserve that text for warming. Requests to other providers are unchanged.
-
-```jsonc
+],
 "warming": {
-  "prompt": "Do nothing. Say nothing.",
+  "prompt": "[keep-alive] Reply with exactly: OK",
   "interval": "285 seconds",
   "duration": "15 minutes"
 }
 ```
 
-Set `NINEROUTER_WARM_API_KEY` to a 9Router inference key allowed to call the direct Claude targets. Set `NINEROUTER_DASHBOARD_TOKEN` to a 9Router CLI token accepted as `x-9r-cli-token` on protected routing and quota endpoints. Both variables must be available to the OpenCode service. Neither the dashboard password nor `/api/keys` is used. Missing credentials or rejected metadata calls block warming, not normal prompts. The gateway uses HTTP; use it only over a trusted network.
+Both options also accept `{file:/path/to/secret}`. Keep the plugin in one place only; a second copy fails with a duplicate ID.
 
-An eligible ping targets the direct Claude entry with no GPT fallback. 9Router chooses the account. This is a forecast, not a guarantee of how the next real prompt will route or whether the ping will hit the cache. Media requests are skipped. The ping uses normal Chat Completions, not zero-output prewarming.
+## Limits
 
-Rollback: set `warming` to `false` and remove the explicit `9router-warm-claude` plugin entry from `opencode.json`. From this checkout, run `node check.mjs` for offline checks.
+- OpenCode doesn't label pings, so they are recognized by an exact match with `warming.prompt` in the global `opencode.json`. Overriding the prompt in a project's config isn't supported.
+- The route check is a forecast from 9Router's current state. It treats an earlier entry as unavailable only if it stays so for 15 minutes.
+- The 9Router address is a constant in `index.js`. It uses plain HTTP, so use it only on a trusted network.
+- Avoid prompts like "Say nothing". 9Router treats an empty reply as a failure and tries the next model in the combo.
+
+## Development
+
+Run `node check.mjs`, then copy `index.js` to the live plugin folder. Don't edit the live copy.

@@ -1,144 +1,108 @@
+// node check.mjs
 import assert from "node:assert/strict"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import plugin, { claudeTarget, responseModel } from "./index.js"
+import plugin, { claudeTarget, servedModel } from "./index.js"
 
-const PROMPT = "Do nothing. Say nothing."
-const directory = await mkdtemp(join(tmpdir(), "9router-warming-test-"))
-const config = join(directory, "opencode.json")
-const setPrompt = (prompt) => writeFile(config, JSON.stringify({ warming: { prompt } }))
-await setPrompt(PROMPT)
-const hooks = {}
-await plugin.setup({ options: { enabled: true, apiKey: "scoped-model-key", dashboardToken: "cli-token" }, location: { directory },
-  session: { hook: async (name, fn) => { hooks[name] = fn } } })
-const endpoint = "http://router.test:1234/v1/chat/completions"
-const event = (kind, content = "normal prompt", sessionID = "s") => ({
-  kind, sessionID, model: { providerID: "9router", id: "Top" },
-  request: new Request(endpoint, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer normal-key" },
-    body: JSON.stringify({ model: "Top", messages: [{ role: "user", content }] }) }),
-})
-// Mirror the OpenCode transport: an explicit response short-circuits dispatch.
-const blockedLocally = async (e, reason) => {
-  const original = e.request
-  await hooks["http.request"](e)
-  assert.equal(e.request, original)
-  assert.equal(e.response?.status, 400)
-  assert.match((await e.response.json()).error.message, reason)
-}
-const primary = event("primary")
-await hooks["http.request"](primary)
-const latest = event("primary")
-await hooks["http.request"](latest)
-assert.equal(latest.request.headers.get("authorization"), "Bearer normal-key")
-const respond = (e, model) => hooks["http.response"]({ ...e, response: Response.json({ model }) })
-respond(primary, "claude-test") // Exact but stale response from the same session.
-respond(latest, "gpt-test")
-await new Promise(setImmediate)
-await blockedLocally(event("generate", PROMPT), /no matching Claude request/)
-const other = event("primary", "text", "other")
-await hooks["http.request"](other)
-respond(other, "claude-test")
-await new Promise(setImmediate)
-await blockedLocally(event("generate", PROMPT), /no matching Claude request/)
-await blockedLocally(event("generate", "ordinary transient request"), /not an exact configured warming request/)
-await blockedLocally(event("generate", "Do nothing."), /not an exact configured warming request/)
-await setPrompt("Custom keep-alive")
-await blockedLocally(event("generate", PROMPT), /not an exact configured warming request/)
-await blockedLocally(event("generate", "Custom keep-alive"), /no matching Claude request/)
-await setPrompt(undefined)
-await blockedLocally(event("generate", PROMPT), /not an exact configured warming request/)
-await setPrompt(PROMPT)
-for (const text of [PROMPT, "Do nothing."]) {
-  const normal = event("primary", text)
-  await hooks["http.request"](normal)
-  assert.equal(normal.response, undefined)
-  assert.equal(normal.request.headers.get("authorization"), "Bearer normal-key")
-}
-const otherProvider = event("generate", PROMPT)
-otherProvider.model.providerID = "other"
-await hooks["http.request"](otherProvider)
-assert.equal(otherProvider.response, undefined)
+const PROMPT = "keep warm"
+const TARGET = "cc/claude-test(medium)"
+const root = await mkdtemp(join(tmpdir(), "9router-warm-claude-"))
+await mkdir(join(root, "opencode"))
+await writeFile(join(root, "opencode", "opencode.json"), JSON.stringify({ warming: { prompt: PROMPT } }))
+process.env.XDG_CONFIG_HOME = root
 
-const now = Date.parse("2026-01-01T00:00:00Z")
-const data = {
-  "/api/combos": { combos: [{ name: "Top", models: ["Nested", "cc/claude-test(low)"] }, { name: "Nested", models: ["cx/gpt-test", "cc/claude-test(medium)"] }] },
+const now = Date.now()
+const at = (minutes) => new Date(now + minutes * 60_000).toISOString()
+const fresh = () => ({
+  "/api/combos": { combos: [{ name: "Top", models: ["Nested", "cc/claude-test(low)"] }, { name: "Nested", models: ["cx/gpt-test", TARGET] }] },
   "/api/providers": { connections: [
-    { id: "g", provider: "codex", isActive: false, testStatus: "active" },
+    { id: "g", provider: "codex", isActive: true, testStatus: "active" },
     { id: "c", provider: "claude", isActive: true, testStatus: "active" },
   ] },
   "/api/models/disabled": { disabled: {} },
   "/api/settings": { comboStrategy: "fallback" },
-  "/api/usage/g": { quotas: { weekly: { remaining: 0, resetAt: "2026-01-01T00:16:00Z" } } },
+  "/api/usage/g": { quotas: { weekly: { remaining: 0, resetAt: at(60) } } },
   "/api/usage/c": { quotas: { weekly: { remaining: 10 } } },
-}
-const route = (model = "claude-test") => claudeTarget("Top", model, async (path) => data[path], now)
-const expect = (target) => route().then((actual) => assert.equal(actual, target))
-const target = "cc/claude-test(medium)"
-await expect(target)
-assert.equal(await route("claude-other"), undefined)
-data["/api/providers"].connections[0].isActive = true
-await expect(target)
-data["/api/usage/g"].quotas.weekly.resetAt = "2026-01-01T00:15:00Z"
-await expect(undefined)
-data["/api/usage/g"] = { quotas: {} }
-await expect(undefined)
-data["/api/models/disabled"].disabled.cx = ["gpt-test"]
-await expect(target)
-data["/api/settings"].comboStrategies = { Nested: { fallbackStrategy: "round-robin" } }
-await assert.rejects(route(), /unsupported combo/)
-delete data["/api/settings"].comboStrategies
-data["/api/usage/c"].quotas.weekly.remaining = 0
-await expect(undefined)
-data["/api/usage/c"].quotas.weekly.remaining = 10
-data["/api/providers"].connections[1].modelLock___all = "2026-01-01T00:05:00Z"
-await expect(undefined)
-assert.equal(responseModel('data: {"model":"claude-test(low)"}'), "claude-test")
-assert.equal(responseModel('data: {"choices":[{"text":"claude-test"}]}'), undefined)
-assert.equal(responseModel("data: [DONE]"), undefined)
+})
 
-const eligible = event("primary")
-await hooks["http.request"](eligible)
-respond(eligible, "claude-test")
-await new Promise(setImmediate)
-delete data["/api/providers"].connections[1].modelLock___all
-const paths = []
-const fetchOriginal = globalThis.fetch
-try {
-  globalThis.fetch = async (url, init) => {
-    const path = new URL(url).pathname
-    paths.push(path)
-    assert.equal(init.headers["x-9r-cli-token"], "cli-token")
-    assert.equal(Object.keys(init.headers).length, 1)
-    assert.ok(Object.hasOwn(data, path), path)
-    return Response.json(data[path])
-  }
-  const ping = event("generate", PROMPT)
-  await hooks["http.request"](ping)
-  assert.equal(ping.request.headers.get("authorization"), "Bearer scoped-model-key")
-  assert.equal(ping.request.headers.get("x-9r-cli-token"), null)
-  const pingBody = await ping.request.json()
-  assert.equal(pingBody.model, target)
-  assert.equal(pingBody.messages.at(-1).content, PROMPT)
-  assert.equal(paths.length, 5) // Routing metadata and Claude quota only.
-  const gpt = event("primary", PROMPT)
-  await hooks["http.request"](gpt)
-  respond(gpt, "gpt-6.2-sol(medium)")
-  respond(eligible, "claude-test") // Out-of-order Claude response cannot rearm warming.
-  await new Promise(setImmediate)
-  await blockedLocally(event("generate", PROMPT), /no matching Claude request/)
-  assert.equal(paths.length, 5)
-  const again = event("primary")
-  await hooks["http.request"](again)
-  respond(again, "claude-test")
-  await new Promise(setImmediate)
-  const blocked = event("generate", PROMPT)
-  globalThis.fetch = async () => new Response(null, { status: 401 })
-  await blockedLocally(blocked, /unable to verify warming route/)
-  assert.equal(blocked.request.headers.get("authorization"), "Bearer normal-key")
-} finally {
-  globalThis.fetch = fetchOriginal
-  await rm(directory, { recursive: true, force: true })
+// Routing forecast
+const route = (change = () => {}, model = "claude-test") => {
+  const data = fresh()
+  change(data)
+  return claudeTarget("Top", model, async (path) => data[path], now)
 }
-assert.equal(plugin.id, "9router-warm-claude")
+const claude = (data) => data["/api/providers"].connections[1]
+assert.equal(await route(), TARGET)
+assert.equal(await route((d) => { d["/api/providers"].connections[0].isActive = false }), TARGET)
+assert.equal(await route((d) => { d["/api/models/disabled"].disabled.cx = ["gpt-test"]; d["/api/usage/g"] = {} }), TARGET)
+assert.equal(await route((d) => { claude(d)["modelLock_claude-test(medium)"] = at(60) }), "cc/claude-test(low)")
+await assert.rejects(route(undefined, "claude-other"), /may serve the next prompt/)
+await assert.rejects(route((d) => { d["/api/usage/g"].quotas.weekly.resetAt = at(5) }), /gpt-test may serve/)
+await assert.rejects(route((d) => { d["/api/usage/g"] = { quotas: { weekly: { remaining: 50 } } } }), /gpt-test may serve/)
+await assert.rejects(route((d) => { claude(d).modelLock___all = at(5) }), /may serve the next prompt/)
+await assert.rejects(route((d) => { d["/api/usage/c"].quotas.weekly = { remaining: 0, resetAt: at(60) } }), /no available entry/)
+await assert.rejects(route((d) => { d["/api/settings"].comboStrategies = { Nested: { fallbackStrategy: "round-robin" } } }), /unsupported routing/)
+
+// Reply parsing
+const sse = (...events) => new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""))
+assert.equal(await servedModel(sse({ model: "claude-test(low)" })), "claude-test")
+assert.equal(await servedModel(sse({ text: '"model":"claude-fake"' }, { model: "gpt-test" })), "gpt-test")
+assert.equal(await servedModel(sse({ text: "none" })), undefined)
+
+// Hooks
+const hooks = {}
+await plugin.setup({ options: { enabled: true, apiKey: "warm-key", dashboardToken: "cli-token" },
+  session: { hook: async (name, fn) => { hooks[name] = fn } } })
+const request = async (kind, content, { sessionID = "s", providerID = "9router" } = {}) => {
+  const event = { kind, sessionID, model: { providerID, id: "Top" }, request: new Request("http://router.test:1234/v1/chat/completions", {
+    method: "POST", headers: { authorization: "Bearer normal-key", "content-type": "application/json" },
+    body: JSON.stringify({ model: "Top", tools: [`${kind}-tool`], messages: [{ role: "user", content }] }) }) }
+  const original = event.request
+  await hooks["http.request"](event)
+  return Object.assign(event, { untouched: event.request === original && !event.response })
+}
+const reply = async (event, model) => {
+  hooks["http.response"]({ ...event, response: sse({ model }) })
+  await new Promise((resolve) => setTimeout(resolve, 5))
+}
+const skipped = async (event, reason) => {
+  assert.equal(event.response?.status, 400)
+  assert.match((await event.response.json()).error.message, reason)
+}
+const realFetch = globalThis.fetch
+let data = fresh()
+globalThis.fetch = async (url, init) => {
+  assert.equal(init.headers["x-9r-cli-token"], "cli-token")
+  return data ? Response.json(data[new URL(url).pathname]) : new Response(null, { status: 401 })
+}
+try {
+  const first = await request("primary", PROMPT) // The warming text typed as normal chat.
+  assert.ok(first.untouched)
+  await skipped(await request("generate", PROMPT), /last reply was not from Claude/)
+  await reply(first, "claude-test")
+
+  for (const content of [PROMPT, [{ type: "text", text: PROMPT }]]) {
+    const ping = await request("generate", content)
+    assert.equal(ping.response, undefined)
+    assert.equal(ping.request.headers.get("authorization"), "Bearer warm-key")
+    assert.deepEqual(await ping.request.json(), { model: TARGET, tools: ["primary-tool"], messages: [{ role: "user", content }] })
+  }
+  assert.ok((await request("generate", "keep")).untouched) // Other background calls pass through.
+  assert.ok((await request("generate", PROMPT, { providerID: "other" })).untouched)
+  await skipped(await request("generate", PROMPT, { sessionID: "other" }), /last reply was not from Claude/)
+
+  data = undefined
+  await skipped(await request("generate", PROMPT), /returned 401/)
+  data = fresh()
+
+  const second = await request("primary", "hello")
+  await reply(first, "claude-test") // A late reply to the older request must not count.
+  await skipped(await request("generate", PROMPT), /last reply was not from Claude/)
+  await reply(second, "gpt-test")
+  await skipped(await request("generate", PROMPT), /last reply was not from Claude/)
+} finally {
+  globalThis.fetch = realFetch
+  await rm(root, { recursive: true, force: true })
+}
 console.log("9router-warm-claude checks passed")
