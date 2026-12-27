@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
 
-export const PROMPT = "[9r-warm] Do not perform any work or use tools. Reply with exactly: OK"
+// OpenCode 2.6.7 labels warms as generic generation, with no warming flag.
+// This installation uses an explicit prompt in the location's opencode.json.
+export async function readWarmingPrompt(directory) {
+  const config = JSON.parse(await readFile(join(directory, "opencode.json"), "utf8"))
+  const prompt = config.warming?.prompt
+  return typeof prompt === "string" && prompt.trim() ? prompt : undefined
+}
+
 const BASE = "http://router.test:1234"
 const ENDPOINT = `${BASE}/v1/chat/completions`
 const HORIZON = 15 * 60_000
@@ -140,12 +149,14 @@ export default {
         return
       }
       if (event.kind !== "generate" || request.method !== "POST" || !request.headers.get("content-type")?.includes("application/json")) return
-      const text = await request.clone().text()
-      if (!text.includes("[9r-warm]")) return
-      const body = JSON.parse(text)
-      const last = body.messages?.at(-1)
+      const body = await request.clone().json().catch(() => undefined)
+      const last = Array.isArray(body?.messages) ? body.messages.at(-1) : undefined
       const content = Array.isArray(last?.content) && last.content.length === 1 ? last.content[0]?.text : last?.content
-      if (last?.role !== "user" || content !== PROMPT || !matchesRouter(event) || !body.messages.every(textOnly)) {
+      if (last?.role !== "user" || typeof content !== "string") return
+      const prompt = await readWarmingPrompt(ctx.location.directory).catch(() => undefined)
+      if (!prompt) throw new Error("9router-claude-warm: missing explicit warming.prompt in opencode.json")
+      if (content !== prompt) return
+      if (!matchesRouter(event) || !body.messages.every(textOnly)) {
         throw new Error("9router-claude-warm: unsupported warming request")
       }
       const state = served.get(sessionID)

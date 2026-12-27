@@ -2,7 +2,9 @@
 
 The existing 9Router provider plugin handles normal prompts. OpenCode schedules top-level warming at 4:45 intervals for up to 15 minutes. This plugin matches the last primary response to its exact HTTP request and checks the current combo and account quota. Unknown routing, an earlier entry that might become eligible within 15 minutes, or a different predicted model blocks the ping.
 
-In the OpenCode config for the projects you want to warm, keep the existing 9Router provider plugin and add this entry to `plugins`. Use the absolute path to this checkout as `package`:
+Keep the existing 9Router provider plugin. Add exactly one entry for this plugin to `plugins` in `opencode.json`. A plain `plugins/` directory is not auto-discovered by OpenCode; when installed there, use `./plugins/9router-warm-claude`. Do not also install a copy in `.opencode/plugins/`: discovery can load that copy without options and cause a duplicate plugin ID. For automatic loading across projects, put the explicit entry in global OpenCode config instead.
+
+Example for a standalone checkout:
 
 ```jsonc
 {
@@ -15,11 +17,11 @@ In the OpenCode config for the projects you want to warm, keep the existing 9Rou
 }
 ```
 
-Configure the matching top-level `warming` block in the same config:
+Set `warming.prompt` explicitly in the project's `opencode.json` (JSON, not JSONC). OpenCode owns the prompt and timer. The plugin reads this setting to recognize warming calls, since OpenCode 2.6.7 labels them as ordinary transient generation. No tag or second prompt setting is needed. Keep this prompt distinct from other transient prompts. A missing or unreadable local setting blocks transient Chat Completions requests rather than risking an ungated warm.
 
 ```jsonc
 "warming": {
-  "prompt": "[9r-warm] Do not perform any work or use tools. Reply with exactly: OK",
+  "prompt": "Do nothing. Say nothing.",
   "interval": "285 seconds",
   "duration": "15 minutes"
 }

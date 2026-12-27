@@ -1,8 +1,16 @@
 import assert from "node:assert/strict"
-import plugin, { PROMPT, claudeTarget, responseModel } from "./index.js"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import plugin, { claudeTarget, responseModel } from "./index.js"
 
+const PROMPT = "Do nothing. Say nothing."
+const directory = await mkdtemp(join(tmpdir(), "9router-warming-test-"))
+const config = join(directory, "opencode.json")
+const setPrompt = (prompt) => writeFile(config, JSON.stringify({ warming: { prompt } }))
+await setPrompt(PROMPT)
 const hooks = {}
-await plugin.setup({ options: { enabled: true, apiKey: "scoped-model-key", dashboardToken: "cli-token" },
+await plugin.setup({ options: { enabled: true, apiKey: "scoped-model-key", dashboardToken: "cli-token" }, location: { directory },
   session: { hook: async (name, fn) => { hooks[name] = fn } } })
 const endpoint = "http://router.test:1234/v1/chat/completions"
 const event = (kind, content = "normal prompt", sessionID = "s") => ({
@@ -26,6 +34,15 @@ respond(other, "claude-test")
 await new Promise(setImmediate)
 await assert.rejects(hooks["http.request"](event("generate", PROMPT)), /no matching Claude request/)
 await hooks["http.request"](event("generate", "ordinary transient request"))
+await setPrompt("Custom keep-alive")
+await hooks["http.request"](event("generate", PROMPT))
+await assert.rejects(hooks["http.request"](event("generate", "Custom keep-alive")), /no matching Claude request/)
+await setPrompt(undefined)
+await assert.rejects(hooks["http.request"](event("generate", PROMPT)), /missing explicit warming.prompt/)
+await setPrompt(PROMPT)
+const normal = event("primary", PROMPT)
+await hooks["http.request"](normal)
+assert.equal(normal.request.headers.get("authorization"), "Bearer normal-key")
 
 const now = Date.parse("2026-01-01T00:00:00Z")
 const data = {
@@ -92,6 +109,7 @@ try {
   assert.equal(blocked.request.headers.get("authorization"), "Bearer normal-key")
 } finally {
   globalThis.fetch = fetchOriginal
+  await rm(directory, { recursive: true, force: true })
 }
 assert.equal(plugin.id, "9router-claude-warm")
 console.log("9router-claude-warm checks passed")
