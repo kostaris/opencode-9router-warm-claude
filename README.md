@@ -17,11 +17,11 @@ Example for a standalone checkout:
 }
 ```
 
-Set `warming.prompt` explicitly in the project's `opencode.json` (JSON, not JSONC). OpenCode owns the prompt and timer. The plugin reads this setting to recognize warming calls, since OpenCode 2.6.7 labels them as ordinary transient generation. No tag or second prompt setting is needed. Keep this prompt distinct from other transient prompts. A missing or unreadable local setting blocks transient Chat Completions requests rather than risking an ungated warm.
+Set `warming.prompt` explicitly in the project's `opencode.json` (JSON, not JSONC). OpenCode owns the prompt and timer. OpenCode 2.6.7 labels warms as generic transient generation, so use the two reserved `\u2060` characters below to identify warming. The plugin strips them before forwarding. Ordinary chat or transient requests containing just the visible text are not rerouted. A marked request with missing or mismatched config is rejected.
 
 ```jsonc
 "warming": {
-  "prompt": "Do nothing. Say nothing.",
+  "prompt": "\u2060\u2060Do nothing. Say nothing.",
   "interval": "285 seconds",
   "duration": "15 minutes"
 }
@@ -31,4 +31,4 @@ Set `NINEROUTER_WARM_API_KEY` to a 9Router inference key allowed to call the dir
 
 An eligible ping targets the direct Claude entry with no GPT fallback. 9Router chooses the account. This is a forecast, not a guarantee of how the next real prompt will route or whether the ping will hit the cache. Media requests are skipped. The ping uses normal Chat Completions, not zero-output prewarming.
 
-Rollback: set `warming` to `false` and remove the explicit `9router-claude-warm` plugin entry from `opencode.json`. From this checkout, run `node check.mjs` for offline checks.
+Rollback: set `warming` to `false` and remove the explicit `9router-warm-claude` plugin entry from `opencode.json`. From this checkout, run `node check.mjs` for offline checks.

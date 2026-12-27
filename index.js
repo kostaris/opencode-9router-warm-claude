@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
-// OpenCode 2.6.7 labels warms as generic generation, with no warming flag.
-// This installation uses an explicit prompt in the location's opencode.json.
+// OpenCode 2.6.7 has no warming flag. Reserve a double WORD JOINER prefix
+// for the configured transient prompt; ordinary user text is never a signal.
+const WARM_MARKER = "\u2060\u2060"
 export async function readWarmingPrompt(directory) {
   const config = JSON.parse(await readFile(join(directory, "opencode.json"), "utf8"))
   const prompt = config.warming?.prompt
@@ -13,7 +14,7 @@ export async function readWarmingPrompt(directory) {
 const BASE = "http://router.test:1234"
 const ENDPOINT = `${BASE}/v1/chat/completions`
 const HORIZON = 15 * 60_000
-const REQUEST_ID = "x-opencode-9router-claude-warm-request-id"
+const REQUEST_ID = "x-opencode-9router-warm-claude-request-id"
 const PROVIDERS = new Map([["cc", "claude"], ["cx", "codex"], ["ag", "antigravity"]])
 const baseModel = (model) => model.replace(/\([^()]+\)$/, "")
 
@@ -116,7 +117,7 @@ function textOnly(message) {
 }
 
 export default {
-  id: "9router-claude-warm",
+  id: "9router-warm-claude",
   async setup(ctx) {
     if (ctx.options?.enabled !== true) return
     const apiKey = configuredToken(ctx.options.apiKey)
@@ -152,29 +153,30 @@ export default {
       const body = await request.clone().json().catch(() => undefined)
       const last = Array.isArray(body?.messages) ? body.messages.at(-1) : undefined
       const content = Array.isArray(last?.content) && last.content.length === 1 ? last.content[0]?.text : last?.content
-      if (last?.role !== "user" || typeof content !== "string") return
+      if (last?.role !== "user" || typeof content !== "string" || !content.startsWith(WARM_MARKER)) return
       const prompt = await readWarmingPrompt(ctx.location.directory).catch(() => undefined)
-      if (!prompt) throw new Error("9router-claude-warm: missing explicit warming.prompt in opencode.json")
-      if (content !== prompt) return
-      if (!matchesRouter(event) || !body.messages.every(textOnly)) {
-        throw new Error("9router-claude-warm: unsupported warming request")
+      if (!prompt || content !== prompt || !matchesRouter(event) || !body.messages.every(textOnly)) {
+        throw new Error("9router-warm-claude: unsupported warming request")
       }
       const state = served.get(sessionID)
       const checkCurrent = () => {
         if (!state?.model || state.combo !== body.model || served.get(sessionID) !== state || Date.now() - state.startedAt >= HORIZON) {
-          throw new Error("9router-claude-warm: no matching Claude request")
+          throw new Error("9router-warm-claude: no matching Claude request")
         }
       }
       checkCurrent()
-      if (!apiKey || !dashboardToken) throw new Error("9router-claude-warm: warming credentials not configured")
+      if (!apiKey || !dashboardToken) throw new Error("9router-warm-claude: warming credentials not configured")
       const get = dashboard(dashboardToken, AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]))
       const model = await claudeTarget(body.model, state.model, get)
-      if (!model) throw new Error("9router-claude-warm: no eligible matching Claude route")
+      if (!model) throw new Error("9router-warm-claude: no eligible matching Claude route")
       checkCurrent()
       const headers = new Headers(request.headers)
       headers.delete("content-length")
       headers.delete("x-api-key")
       headers.set("authorization", `Bearer ${apiKey}`)
+      const promptText = content.slice(WARM_MARKER.length)
+      if (Array.isArray(last.content)) last.content[0].text = promptText
+      else last.content = promptText
       event.request = new Request(ENDPOINT, {
         method: "POST", headers, body: JSON.stringify({ ...body, model }), signal: request.signal, redirect: "error",
       })
