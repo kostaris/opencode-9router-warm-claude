@@ -4,7 +4,7 @@
 
 Keeps Claude's prompt cache warm while you pause in [OpenCode](https://opencode.ai), when Claude is served through a [9Router](https://github.com/decolua/9router) combo. Claude's cache [lasts 5 minutes by default, and each use refreshes it](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#how-prompt-caching-works).
 
-OpenCode has [built-in warming](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/plugin/warming.ts), but its pings would go through the combo and could reach another provider. This plugin sends them only to Claude.
+OpenCode has [built-in warming](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/plugin/warming.ts), but its pings would go through the combo and could reach another provider or an incorrect model. This plugin detects when Claude models have been used and routes the warming requests to the appropriate model.
 
 ## How it works
 
@@ -17,6 +17,8 @@ OpenCode has [built-in warming](https://github.com/anomalyco/opencode/blob/v2.6.
 ## Setup
 
 Requires a working 9Router provider with the ID `9router`. Tested with OpenCode 2.6.7 and 9Router 0.5.123.
+
+Not on npm yet: clone this repository and use its directory path as `package`.
 
 Add to your global `opencode.json`:
 
@@ -60,3 +62,7 @@ A ping only helps if your next prompt can read the same cache.
 - **Same Team plan:** caches should be shared between accounts. Anthropic [isolates caches between organizations](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-storage-and-sharing), and Team members [belong to one organization](https://support.claude.com/en/articles/9267247-get-started-with-the-team-plan). Anthropic doesn't explicitly confirm this for Team seats, and it is untested here.
 - **Different organizations:** caches are [never shared](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-storage-and-sharing). If 9Router switches accounts, the ping may warm the wrong one.
 - **Account order:** 9Router [defaults to `fill-first`](https://github.com/decolua/9router/blob/v0.5.123/src/sse/services/auth.js). Prefer it over `round-robin` when accounts are in different organizations.
+
+## License
+
+[MIT](LICENSE). Not affiliated with Anthropic, OpenCode or 9Router.

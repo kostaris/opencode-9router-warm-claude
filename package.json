@@ -2,6 +2,14 @@
   "name": "9router-warm-claude",
   "version": "0.1.0",
   "description": "OpenCode plugin that keeps Claude prompt caches warm behind 9Router combos",
+  "license": "MIT",
+  "author": "Alexandros Kostaris",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kostaris/opencode-9router-warm-claude.git"
+  },
+  "homepage": "https://github.com/kostaris/opencode-9router-warm-claude#readme",
+  "bugs": "https://github.com/kostaris/opencode-9router-warm-claude/issues",
   "type": "module",
   "exports": {
     ".": "./index.js"
