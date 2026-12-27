@@ -121,6 +121,9 @@ export default {
     const apiKey = configuredToken(ctx.options.apiKey)
     const dashboardToken = configuredToken(ctx.options.dashboardToken)
     const served = new Map()
+    const trace = (sessionID, action, requestID, fields = {}) => {
+      console.info("[9router-warm-claude]", JSON.stringify({ sessionID, action, requestID, ...fields }))
+    }
     const matchesRouter = (event) => event.model.providerID === "9router" && event.request.url === ENDPOINT
     await ctx.session.hook("http.response", (event) => {
       if (!matchesRouter(event) || event.kind !== "primary" || !event.response.ok) return
@@ -130,6 +133,7 @@ export default {
       try {
         void readModel(event.response.clone()).then((model) => {
           if (model?.startsWith("claude-")) state.model = model
+          trace(event.sessionID, "primary-response", state.id, { family: state.model ? "claude" : model ? "other" : "unknown" })
         }).catch(() => {})
       } catch { /* An unreadable response cannot arm warming. */ }
     })
@@ -144,14 +148,18 @@ export default {
           const id = randomUUID()
           request.headers.set(REQUEST_ID, id)
           served.set(sessionID, { id, combo: event.model.id, startedAt: now })
+          trace(sessionID, "primary-pass", id)
         } catch { /* Never block a primary request because warming cannot track it. */ }
         return
       }
       if (event.kind !== "generate" || event.model.providerID !== "9router") return
       // OpenCode 2.6.7 does not distinguish warming from other transient calls.
       // Reject unrecognized 9Router generates locally instead of sending them to the combo.
+      const primaryID = served.get(sessionID)?.id
+      const requestID = randomUUID()
       const skip = (message) => {
         event.response = Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 })
+        trace(sessionID, "generate-block", requestID, { primaryID, reason: message })
       }
       try {
         if (!matchesRouter(event) || request.method !== "POST" || !request.headers.get("content-type")?.includes("application/json")) {
@@ -177,9 +185,11 @@ export default {
         headers.delete("content-length")
         headers.delete("x-api-key")
         headers.set("authorization", `Bearer ${apiKey}`)
+        headers.set(REQUEST_ID, requestID)
         event.request = new Request(ENDPOINT, {
           method: "POST", headers, body: JSON.stringify({ ...body, model }), signal: request.signal, redirect: "error",
         })
+        trace(sessionID, "generate-direct-claude", requestID, { primaryID, model })
       } catch {
         skip("9router-warm-claude: unable to verify warming route")
       }
