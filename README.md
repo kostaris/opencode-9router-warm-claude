@@ -1,0 +1,9 @@
+# Claude-only warming
+
+The existing 9Router provider plugin handles normal prompts. OpenCode schedules top-level warming at 4:45 intervals for up to 15 minutes. This plugin matches the last primary response to its exact HTTP request and checks the current combo and account quota. Unknown routing, an earlier entry that might become eligible within 15 minutes, or a different predicted model blocks the ping.
+
+Configure `apiKey` (a 9Router inference key allowed to call the direct Claude targets) and `dashboardToken` (a 9Router CLI token accepted as `x-9r-cli-token` on protected routing and quota endpoints) in the plugin options in `opencode.json`. The standard config references `NINEROUTER_WARM_API_KEY` and `NINEROUTER_DASHBOARD_TOKEN` in the OpenCode service environment. Neither the dashboard password nor `/api/keys` is used. Missing credentials or rejected metadata calls block warming, not normal prompts. The gateway uses HTTP; use it only over a trusted network.
+
+An eligible ping targets the direct Claude entry with no GPT fallback. 9Router chooses the account. This is a forecast, not a guarantee of how the next real prompt will route or whether the ping will hit the cache. Media requests are skipped. The ping uses normal Chat Completions, not zero-output prewarming.
+
+Rollback: set `warming` to `false` and remove the explicit `9router-claude-warm` plugin entry from `opencode.json`. Offline checks: `node plugins/9router-claude-warm/check.mjs`.
