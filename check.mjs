@@ -4,8 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin, { claudeTarget, responseModel } from "./index.js"
 
-const VISIBLE_PROMPT = "Do nothing. Say nothing."
-const PROMPT = `\u2060\u2060${VISIBLE_PROMPT}`
+const PROMPT = "Do nothing. Say nothing."
 const directory = await mkdtemp(join(tmpdir(), "9router-warming-test-"))
 const config = join(directory, "opencode.json")
 const setPrompt = (prompt) => writeFile(config, JSON.stringify({ warming: { prompt } }))
@@ -42,17 +41,24 @@ await hooks["http.request"](other)
 respond(other, "claude-test")
 await new Promise(setImmediate)
 await blockedLocally(event("generate", PROMPT), /no matching Claude request/)
-await hooks["http.request"](event("generate", "ordinary transient request"))
-await hooks["http.request"](event("generate", VISIBLE_PROMPT))
-await setPrompt("\u2060\u2060Custom keep-alive")
-await blockedLocally(event("generate", PROMPT), /unsupported warming request/)
-await blockedLocally(event("generate", "\u2060\u2060Custom keep-alive"), /no matching Claude request/)
+await blockedLocally(event("generate", "ordinary transient request"), /not an exact configured warming request/)
+await blockedLocally(event("generate", "Do nothing."), /not an exact configured warming request/)
+await setPrompt("Custom keep-alive")
+await blockedLocally(event("generate", PROMPT), /not an exact configured warming request/)
+await blockedLocally(event("generate", "Custom keep-alive"), /no matching Claude request/)
 await setPrompt(undefined)
-await blockedLocally(event("generate", PROMPT), /unsupported warming request/)
+await blockedLocally(event("generate", PROMPT), /not an exact configured warming request/)
 await setPrompt(PROMPT)
-const normal = event("primary", PROMPT)
-await hooks["http.request"](normal)
-assert.equal(normal.request.headers.get("authorization"), "Bearer normal-key")
+for (const text of [PROMPT, "Do nothing."]) {
+  const normal = event("primary", text)
+  await hooks["http.request"](normal)
+  assert.equal(normal.response, undefined)
+  assert.equal(normal.request.headers.get("authorization"), "Bearer normal-key")
+}
+const otherProvider = event("generate", PROMPT)
+otherProvider.model.providerID = "other"
+await hooks["http.request"](otherProvider)
+assert.equal(otherProvider.response, undefined)
 
 const now = Date.parse("2026-01-01T00:00:00Z")
 const data = {
@@ -113,9 +119,9 @@ try {
   assert.equal(ping.request.headers.get("x-9r-cli-token"), null)
   const pingBody = await ping.request.json()
   assert.equal(pingBody.model, target)
-  assert.equal(pingBody.messages.at(-1).content, VISIBLE_PROMPT)
+  assert.equal(pingBody.messages.at(-1).content, PROMPT)
   assert.equal(paths.length, 5) // Routing metadata and Claude quota only.
-  const gpt = event("primary", VISIBLE_PROMPT)
+  const gpt = event("primary", PROMPT)
   await hooks["http.request"](gpt)
   respond(gpt, "gpt-6.2-sol(medium)")
   respond(eligible, "claude-test") // Out-of-order Claude response cannot rearm warming.

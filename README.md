@@ -17,11 +17,11 @@ Example for a standalone checkout:
 }
 ```
 
-Set `warming.prompt` explicitly in the project's `opencode.json` (JSON, not JSONC). OpenCode owns the prompt and timer. OpenCode 2.6.7 labels warms as generic transient generation, so use the two reserved `\u2060` characters below to identify warming. The plugin strips them before forwarding. Ordinary chat or transient requests containing just the visible text are not rerouted. A marked request with missing or mismatched config is rejected.
+Set `warming.prompt` explicitly in the project's `opencode.json` (JSON, not JSONC). OpenCode owns the prompt and timer. The plugin matches the final user message exactly against that setting, only for transient `generate` requests. Normal chat (`primary`) is not rerouted even when the text matches. Unrecognized or ineligible 9Router `generate` requests are blocked locally, not sent to the combo. Other transient calls with the exact same prompt are indistinguishable from warming on OpenCode 2.6.7, so reserve that text for warming. Requests to other providers are unchanged.
 
 ```jsonc
 "warming": {
-  "prompt": "\u2060\u2060Do nothing. Say nothing.",
+  "prompt": "Do nothing. Say nothing.",
   "interval": "285 seconds",
   "duration": "15 minutes"
 }

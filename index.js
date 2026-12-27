@@ -2,9 +2,7 @@ import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
-// OpenCode 2.6.7 has no warming flag. Reserve a double WORD JOINER prefix
-// for the configured transient prompt; ordinary user text is never a signal.
-const WARM_MARKER = "\u2060\u2060"
+// OpenCode 2.6.7 has no warming flag. Only match the configured prompt on transient generation.
 export async function readWarmingPrompt(directory) {
   const config = JSON.parse(await readFile(join(directory, "opencode.json"), "utf8"))
   const prompt = config.warming?.prompt
@@ -149,19 +147,23 @@ export default {
         } catch { /* Never block a primary request because warming cannot track it. */ }
         return
       }
-      if (event.kind !== "generate" || request.method !== "POST" || !request.headers.get("content-type")?.includes("application/json")) return
-      const body = await request.clone().json().catch(() => undefined)
-      const last = Array.isArray(body?.messages) ? body.messages.at(-1) : undefined
-      const content = Array.isArray(last?.content) && last.content.length === 1 ? last.content[0]?.text : last?.content
-      if (last?.role !== "user" || typeof content !== "string" || !content.startsWith(WARM_MARKER)) return
-      // A local HTTP response prevents OpenCode from dispatching the original combo request.
+      if (event.kind !== "generate" || event.model.providerID !== "9router") return
+      // OpenCode 2.6.7 does not distinguish warming from other transient calls.
+      // Reject unrecognized 9Router generates locally instead of sending them to the combo.
       const skip = (message) => {
         event.response = Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 })
       }
       try {
+        if (!matchesRouter(event) || request.method !== "POST" || !request.headers.get("content-type")?.includes("application/json")) {
+          return skip("9router-warm-claude: unsupported transient request")
+        }
+        const body = await request.clone().json()
+        const last = Array.isArray(body?.messages) ? body.messages.at(-1) : undefined
+        const content = Array.isArray(last?.content) && last.content.every((part) => part?.type === "text" && typeof part.text === "string")
+          ? last.content.map((part) => part.text).join("") : last?.content
         const prompt = await readWarmingPrompt(ctx.location.directory)
-        if (content !== prompt || !matchesRouter(event) || !body.messages.every(textOnly)) {
-          return skip("9router-warm-claude: unsupported warming request")
+        if (last?.role !== "user" || !prompt || content !== prompt || !body.messages.every(textOnly)) {
+          return skip("9router-warm-claude: not an exact configured warming request")
         }
         const state = served.get(sessionID)
         const current = () => state?.model && state.combo === body.model && served.get(sessionID) === state &&
@@ -175,9 +177,6 @@ export default {
         headers.delete("content-length")
         headers.delete("x-api-key")
         headers.set("authorization", `Bearer ${apiKey}`)
-        const promptText = content.slice(WARM_MARKER.length)
-        if (Array.isArray(last.content)) last.content[0].text = promptText
-        else last.content = promptText
         event.request = new Request(ENDPOINT, {
           method: "POST", headers, body: JSON.stringify({ ...body, model }), signal: request.signal, redirect: "error",
         })
