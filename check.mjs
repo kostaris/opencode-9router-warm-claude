@@ -19,6 +19,14 @@ const event = (kind, content = "normal prompt", sessionID = "s") => ({
   request: new Request(endpoint, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer normal-key" },
     body: JSON.stringify({ model: "Top", messages: [{ role: "user", content }] }) }),
 })
+// Mirror the OpenCode transport: an explicit response short-circuits dispatch.
+const blockedLocally = async (e, reason) => {
+  const original = e.request
+  await hooks["http.request"](e)
+  assert.equal(e.request, original)
+  assert.equal(e.response?.status, 400)
+  assert.match((await e.response.json()).error.message, reason)
+}
 const primary = event("primary")
 await hooks["http.request"](primary)
 const latest = event("primary")
@@ -28,19 +36,19 @@ const respond = (e, model) => hooks["http.response"]({ ...e, response: Response.
 respond(primary, "claude-test") // Exact but stale response from the same session.
 respond(latest, "gpt-test")
 await new Promise(setImmediate)
-await assert.rejects(hooks["http.request"](event("generate", PROMPT)), /no matching Claude request/)
+await blockedLocally(event("generate", PROMPT), /no matching Claude request/)
 const other = event("primary", "text", "other")
 await hooks["http.request"](other)
 respond(other, "claude-test")
 await new Promise(setImmediate)
-await assert.rejects(hooks["http.request"](event("generate", PROMPT)), /no matching Claude request/)
+await blockedLocally(event("generate", PROMPT), /no matching Claude request/)
 await hooks["http.request"](event("generate", "ordinary transient request"))
 await hooks["http.request"](event("generate", VISIBLE_PROMPT))
 await setPrompt("\u2060\u2060Custom keep-alive")
-await assert.rejects(hooks["http.request"](event("generate", PROMPT)), /unsupported warming request/)
-await assert.rejects(hooks["http.request"](event("generate", "\u2060\u2060Custom keep-alive")), /no matching Claude request/)
+await blockedLocally(event("generate", PROMPT), /unsupported warming request/)
+await blockedLocally(event("generate", "\u2060\u2060Custom keep-alive"), /no matching Claude request/)
 await setPrompt(undefined)
-await assert.rejects(hooks["http.request"](event("generate", PROMPT)), /unsupported warming request/)
+await blockedLocally(event("generate", PROMPT), /unsupported warming request/)
 await setPrompt(PROMPT)
 const normal = event("primary", PROMPT)
 await hooks["http.request"](normal)
@@ -112,7 +120,7 @@ try {
   respond(gpt, "gpt-6.2-sol(medium)")
   respond(eligible, "claude-test") // Out-of-order Claude response cannot rearm warming.
   await new Promise(setImmediate)
-  await assert.rejects(hooks["http.request"](event("generate", PROMPT)), /no matching Claude request/)
+  await blockedLocally(event("generate", PROMPT), /no matching Claude request/)
   assert.equal(paths.length, 5)
   const again = event("primary")
   await hooks["http.request"](again)
@@ -120,7 +128,7 @@ try {
   await new Promise(setImmediate)
   const blocked = event("generate", PROMPT)
   globalThis.fetch = async () => new Response(null, { status: 401 })
-  await assert.rejects(hooks["http.request"](blocked), /returned 401/)
+  await blockedLocally(blocked, /unable to verify warming route/)
   assert.equal(blocked.request.headers.get("authorization"), "Bearer normal-key")
 } finally {
   globalThis.fetch = fetchOriginal

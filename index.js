@@ -154,32 +154,36 @@ export default {
       const last = Array.isArray(body?.messages) ? body.messages.at(-1) : undefined
       const content = Array.isArray(last?.content) && last.content.length === 1 ? last.content[0]?.text : last?.content
       if (last?.role !== "user" || typeof content !== "string" || !content.startsWith(WARM_MARKER)) return
-      const prompt = await readWarmingPrompt(ctx.location.directory).catch(() => undefined)
-      if (!prompt || content !== prompt || !matchesRouter(event) || !body.messages.every(textOnly)) {
-        throw new Error("9router-warm-claude: unsupported warming request")
+      // A local HTTP response prevents OpenCode from dispatching the original combo request.
+      const skip = (message) => {
+        event.response = Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 })
       }
-      const state = served.get(sessionID)
-      const checkCurrent = () => {
-        if (!state?.model || state.combo !== body.model || served.get(sessionID) !== state || Date.now() - state.startedAt >= HORIZON) {
-          throw new Error("9router-warm-claude: no matching Claude request")
+      try {
+        const prompt = await readWarmingPrompt(ctx.location.directory)
+        if (content !== prompt || !matchesRouter(event) || !body.messages.every(textOnly)) {
+          return skip("9router-warm-claude: unsupported warming request")
         }
+        const state = served.get(sessionID)
+        const current = () => state?.model && state.combo === body.model && served.get(sessionID) === state &&
+          Date.now() - state.startedAt < HORIZON
+        if (!current()) return skip("9router-warm-claude: no matching Claude request")
+        if (!apiKey || !dashboardToken) return skip("9router-warm-claude: warming credentials not configured")
+        const get = dashboard(dashboardToken, AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]))
+        const model = await claudeTarget(body.model, state.model, get)
+        if (!model || !current() || request.signal.aborted) return skip("9router-warm-claude: no eligible matching Claude route")
+        const headers = new Headers(request.headers)
+        headers.delete("content-length")
+        headers.delete("x-api-key")
+        headers.set("authorization", `Bearer ${apiKey}`)
+        const promptText = content.slice(WARM_MARKER.length)
+        if (Array.isArray(last.content)) last.content[0].text = promptText
+        else last.content = promptText
+        event.request = new Request(ENDPOINT, {
+          method: "POST", headers, body: JSON.stringify({ ...body, model }), signal: request.signal, redirect: "error",
+        })
+      } catch {
+        skip("9router-warm-claude: unable to verify warming route")
       }
-      checkCurrent()
-      if (!apiKey || !dashboardToken) throw new Error("9router-warm-claude: warming credentials not configured")
-      const get = dashboard(dashboardToken, AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]))
-      const model = await claudeTarget(body.model, state.model, get)
-      if (!model) throw new Error("9router-warm-claude: no eligible matching Claude route")
-      checkCurrent()
-      const headers = new Headers(request.headers)
-      headers.delete("content-length")
-      headers.delete("x-api-key")
-      headers.set("authorization", `Bearer ${apiKey}`)
-      const promptText = content.slice(WARM_MARKER.length)
-      if (Array.isArray(last.content)) last.content[0].text = promptText
-      else last.content = promptText
-      event.request = new Request(ENDPOINT, {
-        method: "POST", headers, body: JSON.stringify({ ...body, model }), signal: request.signal, redirect: "error",
-      })
     })
   },
 }
