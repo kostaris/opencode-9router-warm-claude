@@ -1,46 +1,61 @@
 # 9router-warm-claude
 
-Sends OpenCode's warming pings straight to the Claude model that 9Router last used for the session, and skips them when warming Claude would be pointless. Normal prompts are never changed.
+## Purpose
+
+Keeps Claude's prompt cache warm while you pause in [OpenCode](https://opencode.ai), when Claude is served through a [9Router](https://github.com/decolua/9router) combo. Claude's cache [lasts 5 minutes by default, and each use refreshes it](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#how-prompt-caching-works).
+
+OpenCode has [built-in warming](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/plugin/warming.ts), but its pings would go through the combo and could reach another provider. This plugin sends them only to Claude.
 
 ## How it works
 
-1. For each normal prompt, it reads the `model` field in 9Router's reply.
-2. When OpenCode sends a warming ping, it checks 9Router's combos, accounts and quotas.
-3. If the same Claude model would serve the next prompt, the ping goes to that `cc/...` entry, so it can't fall back to another provider. It reuses the last prompt's tools and settings, because OpenCode's pings carry a different tool list and would miss the cache. Otherwise the ping is stopped before it leaves.
-
-OpenCode owns the timer and the prompt, and only warms top-level sessions.
+1. You send a prompt. It goes through your combo unchanged, and the plugin notes which model replied.
+2. You pause. OpenCode sends a warming ping.
+3. The plugin checks 9Router's combos, accounts and quotas:
+   - **The same Claude model would serve your next prompt:** the ping goes directly to it, with your last prompt's tools and settings so it matches the cache.
+   - **Anything else:** the ping is stopped before it is sent.
 
 ## Setup
 
-In the global `opencode.json`, next to the normal 9Router plugin:
+Requires a working 9Router provider with the ID `9router`. Tested with OpenCode 2.6.7 and 9Router 0.5.123.
 
-```jsonc
-"plugins": [
-  {
-    "package": "./plugins/9router-warm-claude",
-    "options": {
-      "enabled": true,
-      "apiKey": "...",         // 9Router key allowed to call the cc/ models directly
-      "dashboardToken": "..."  // 9Router CLI token (x-9r-cli-token); grants admin access
+Add to your global `opencode.json`:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "9router-warm-claude",
+      "options": {
+        "enabled": true,
+        "apiKey": "{file:/path/to/9router-api-key}",
+        "dashboardToken": "{file:/path/to/9router-cli-token}"
+      }
     }
+  ],
+  "warming": {
+    "prompt": "[keep-alive] Reply with exactly: OK",
+    "interval": "285 seconds",
+    "duration": "15 minutes"
   }
-],
-"warming": {
-  "prompt": "[keep-alive] Reply with exactly: OK",
-  "interval": "285 seconds",
-  "duration": "15 minutes"
 }
 ```
 
-Both options also accept `{file:/path/to/secret}`. Keep the plugin in one place only; a second copy fails with a duplicate ID.
+- `apiKey`: a 9Router key that can call `cc/` models directly.
+- `dashboardToken`: the 9Router CLI token, sent as `x-9r-cli-token`. **It grants admin access.**
 
-## Limits
+## Notes
 
-- OpenCode doesn't label pings, so they are recognized by an exact match with `warming.prompt` in the global `opencode.json`. Overriding the prompt in a project's config isn't supported.
-- The route check is a forecast from 9Router's current state. It treats an earlier entry as unavailable only if it stays so for 15 minutes.
-- The 9Router address comes from the normal 9Router plugin's `baseURL`; there is nothing to set here. Both credentials are sent there, so over plain HTTP use it only on a trusted network.
-- Avoid prompts like "Say nothing". 9Router treats an empty reply as a failure and tries the next model in the combo.
+- The global config must be named `opencode.json`, contain no comments, and set `warming.prompt`. The plugin recognizes pings by that exact text, so don't override it per project.
+- Pings use tokens. The settings above send up to three per pause.
+- While a non-Claude model ahead of Claude in the combo is available, pings are skipped.
+- Only `fallback` combos made of `cc/`, `cx/` and `ag/` models are supported.
+- Both credentials go to your 9Router address. Use HTTPS or a trusted network.
+- Avoid prompts like "Say nothing". 9Router [treats an empty reply as a failure](https://github.com/decolua/9router/blob/v0.5.123/open-sse/services/emptyFailover.js) and tries the next model.
 
-## Development
+## Multiple Claude accounts
 
-Run `node check.mjs`, then copy `index.js` to the live plugin folder. Don't edit the live copy.
+A ping only helps if your next prompt can read the same cache.
+
+- **Same Team plan:** caches should be shared between accounts. Anthropic [isolates caches between organizations](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-storage-and-sharing), and Team members [belong to one organization](https://support.claude.com/en/articles/9267247-get-started-with-the-team-plan). Anthropic doesn't explicitly confirm this for Team seats, and it is untested here.
+- **Different organizations:** caches are [never shared](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-storage-and-sharing). If 9Router switches accounts, the ping may warm the wrong one.
+- **Account order:** 9Router [defaults to `fill-first`](https://github.com/decolua/9router/blob/v0.5.123/src/sse/services/auth.js). Prefer it over `round-robin` when accounts are in different organizations.

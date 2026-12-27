@@ -50,6 +50,15 @@ assert.equal(await servedModel(sse({ model: "claude-test(low)" })), "claude-test
 assert.equal(await servedModel(sse({ text: '"model":"claude-fake"' }, { model: "gpt-test" })), "gpt-test")
 assert.equal(await servedModel(sse({ text: "none" })), undefined)
 
+// Setup fails loudly when the prompt is missing
+process.env.XDG_CONFIG_HOME = join(root, "missing")
+await assert.rejects(plugin.setup({ options: { enabled: true } }), /ENOENT/)
+await mkdir(join(root, "empty", "opencode"), { recursive: true })
+await writeFile(join(root, "empty", "opencode", "opencode.json"), '{"warming":true}')
+process.env.XDG_CONFIG_HOME = join(root, "empty")
+await assert.rejects(plugin.setup({ options: { enabled: true } }), /set warming\.prompt/)
+process.env.XDG_CONFIG_HOME = root
+
 // Hooks
 const hooks = {}
 await plugin.setup({ options: { enabled: true, apiKey: "warm-key", dashboardToken: "cli-token" },

@@ -75,6 +75,8 @@ export default {
   async setup(ctx) {
     const { enabled, apiKey, dashboardToken } = ctx.options ?? {}
     if (enabled !== true) return
+    // Without the prompt, pings can't be recognized and would go through the combo.
+    if (!(await warmingPrompt())) throw new Error("set warming.prompt in the global opencode.json")
     const sessions = new Map() // sessionID -> latest normal request: { combo, settings, model }
     const requests = new WeakMap() // Request -> the same record, so a late reply can't update a newer one
     const isRouter = (event) => event.model.providerID === "9router" && event.request.url.endsWith(CHAT_PATH)
