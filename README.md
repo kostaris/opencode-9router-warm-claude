@@ -47,8 +47,9 @@ Add to your global `opencode.json`:
 
 - The global config must be named `opencode.json`, contain no comments, and set `warming.prompt`. The plugin recognizes pings by that exact text, so don't override it per project.
 - Pings use tokens. The settings above send up to three per pause.
-- While a non-Claude model ahead of Claude in the combo is available, pings are skipped.
-- Only `fallback` combos made of `cc/`, `cx/` and `ag/` models are supported.
+- Your combo can contain any models, and normal prompts always work. Only Claude models served through `cc/` are warmed.
+- Pings are skipped while a model ahead of Claude in the combo may be available. The plugin can check this for `cc/`, `cx/` and `ag/` models; any other provider ahead of Claude counts as available.
+- Pings are also skipped for combos that use a strategy other than `fallback`, such as round-robin.
 - Both credentials go to your 9Router address. Use HTTPS or a trusted network.
 - Avoid prompts like "Say nothing". 9Router [treats an empty reply as a failure](https://github.com/decolua/9router/blob/v0.5.123/open-sse/services/emptyFailover.js) and tries the next model.
 
