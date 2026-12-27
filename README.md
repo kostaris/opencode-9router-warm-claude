@@ -18,8 +18,6 @@ OpenCode has [built-in warming](https://github.com/anomalyco/opencode/blob/v2.6.
 
 Requires a working 9Router provider with the ID `9router`. Tested with OpenCode 2.6.7 and 9Router 0.5.123.
 
-Not on npm yet: clone this repository and use its directory path as `package`.
-
 Add to your global `opencode.json`:
 
 ```json
