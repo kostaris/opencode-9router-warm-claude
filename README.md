@@ -43,6 +43,16 @@ Add to your global `opencode.json`:
 - `apiKey`: a 9Router key that can call `cc/` models directly.
 - `dashboardToken`: the 9Router CLI token, sent as `x-9r-cli-token`. **It grants admin access.**
 
+## `/warm`
+
+`/warm 45m` keeps the current session's cache warm for 45 minutes (maximum `1h`). It restarts OpenCode's warming window as often as needed, using your `warming` settings.
+
+- It needs a prompt already answered by Claude in this session.
+- Your next message, or `/warm off`, stops further restarts. After `/warm off` the current window still runs out.
+- A time shorter than `warming.duration` still warms for one full window.
+- It shows no confirmation. Restarts are lost when OpenCode restarts or the plugin reloads.
+- Running it on a cold cache writes the cache again, which costs more than a read.
+
 ## Notes
 
 - Set `warming.prompt`: the plugin recognizes pings by that exact text. It reads the config OpenCode resolves (`opencode debug config`), so `opencode.jsonc`, project configs and other overrides apply.

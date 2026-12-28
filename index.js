@@ -2,13 +2,15 @@ import { execFile } from "node:child_process"
 
 const CHAT_PATH = "/v1/chat/completions"
 const HORIZON = 15 * 60_000 // earlier combo entries must stay unavailable this long
+const RESTART = "[warm-restart] Reply with exactly: OK" // must differ from warming.prompt, or OpenCode won't restart
+const MAX_WARM = 60 * 60_000
 const PROVIDERS = new Map([["cc", "claude"], ["cx", "codex"], ["ag", "antigravity"]])
 const baseModel = (model) => model.replace(/\([^()]+\)$/, "")
 
 // OpenCode gives plugins no config access, so ask its CLI, which applies every config layer and override.
 // ponytail: one process per background request; use a plugin config API or a warming flag once either exists.
 // The output holds secrets: never log it or parser errors that may quote it.
-function warmingPrompt(directory) {
+function warmingConfig(directory) {
   return new Promise((resolve, reject) => {
     const fail = () => reject(new Error("9router-warm-claude cannot read the config with `opencode debug config`"))
     execFile(process.execPath, ["debug", "config"], { cwd: directory, timeout: 10_000, maxBuffer: 16 << 20 }, (error, stdout) => {
@@ -17,7 +19,7 @@ function warmingPrompt(directory) {
         // Like OpenCode: the last document that sets `warming` wins as a whole.
         const warming = JSON.parse(stdout).findLast((entry) => entry.info?.warming !== undefined)?.info.warming
         if (warming && !warming.prompt) console.warn("9router-warm-claude: set warming.prompt, or pings go through the combo")
-        resolve(warming?.prompt)
+        resolve(warming)
       } catch {
         fail()
       }
@@ -87,12 +89,49 @@ export default {
     const { enabled, apiKey, dashboardToken } = ctx.options ?? {}
     if (enabled !== true) return
     // Read on demand, not here: setup can run while the server is still starting.
-    let prompt
-    const readPrompt = async () =>
-      (prompt = await warmingPrompt(ctx.location.directory).catch((error) => (console.warn(error.message), prompt)))
+    let warming
+    const readWarming = async () =>
+      (warming = await warmingConfig(ctx.location.directory).catch((error) => (console.warn(error.message), warming)))
+    const timers = new Map() // sessionID -> next /warm restart
+    const stop = (sessionID) => {
+      clearTimeout(timers.get(sessionID))
+      timers.delete(sessionID)
+    }
     const sessions = new Map() // sessionID -> latest normal request: { combo, settings, model }
     const requests = new WeakMap() // Request -> the same record, so a late reply can't update a newer one
     const isRouter = (event) => event.model.providerID === "9router" && event.request.url.endsWith(CHAT_PATH)
+
+    // OpenCode restarts a session's warming window on every generate request, so /warm only has to send one per window.
+    // ponytail: uses the top-level duration and interval, not a model's cache.warming; timers are lost on reload.
+    const restart = (sessionID, end, duration, step) => {
+      stop(sessionID)
+      const now = Date.now()
+      // The last restart is one window before the end.
+      const next = Math.min(now + step, end - duration)
+      if (next > now) timers.set(sessionID, setTimeout(() => restart(sessionID, end, duration, step), next - now))
+      ctx.session.generate({ sessionID, prompt: RESTART })
+        .catch((error) => console.warn(`9router-warm-claude /warm: ${error.message}`))
+    }
+
+    await ctx.command.transform((editor) => editor.add({
+      name: "warm",
+      description: "Keep this session's Claude cache warm: /warm 45m (max 1h) or /warm off",
+      async execute({ sessionID, prompt }) {
+        const arg = prompt?.text?.trim()
+        if (arg === "off") return stop(sessionID)
+        const [, amount, unit] = arg?.match(/^(\d+)(m|h)$/) ?? []
+        const time = Math.min(Number(amount) * (unit === "h" ? 3_600_000 : 60_000), MAX_WARM)
+        if (!(time > 0)) throw new Error("usage: /warm <minutes>m, /warm 1h or /warm off")
+        if (!sessions.get(sessionID)?.model?.startsWith("claude-")) throw new Error("send a prompt answered by Claude first")
+        const config = await readWarming()
+        if (!config?.prompt) throw new Error("set warming.prompt to use /warm")
+        // The resolved config reports durations as "<number> millis".
+        const duration = parseFloat(config.duration) || 30 * 60_000
+        const interval = parseFloat(config.interval) // NaN for "auto"
+        // Restart where OpenCode's next ping would have been.
+        restart(sessionID, Date.now() + time, duration, interval ? Math.ceil(duration / interval) * interval : duration)
+      },
+    }))
 
     await ctx.session.hook("http.response", (event) => {
       const record = requests.get(event.request)
@@ -103,6 +142,7 @@ export default {
 
     await ctx.session.hook("http.request", async (event) => {
       if (event.kind === "primary") {
+        stop(event.sessionID)
         sessions.delete(event.sessionID)
         if (!isRouter(event)) return
         // Everything but the messages. OpenCode's pings carry a different tool list, which would miss the cache.
@@ -116,7 +156,7 @@ export default {
       const body = await event.request.clone().json().catch(() => undefined)
       const text = lastUserText(body)
       // A failed read must not let pings through the combo: the last good prompt is kept.
-      if (!text || text !== (await readPrompt())) return
+      if (!text || (text !== RESTART && text !== (await readWarming())?.prompt)) return
 
       try {
         const record = sessions.get(event.sessionID)
@@ -143,5 +183,7 @@ export default {
         event.response = Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 })
       }
     })
+
+    return () => [...timers.keys()].forEach(stop)
   },
 }

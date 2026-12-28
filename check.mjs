@@ -57,8 +57,12 @@ assert.equal(await servedModel(sse({ text: "none" })), undefined)
 
 // Hooks
 const hooks = {}
-await plugin.setup({ options: { enabled: true, apiKey: "warm-key", dashboardToken: "cli-token" }, location: { directory: root },
-  session: { hook: async (name, fn) => { hooks[name] = fn } } })
+let warm
+const restarts = []
+const cleanup = await plugin.setup({ options: { enabled: true, apiKey: "warm-key", dashboardToken: "cli-token" }, location: { directory: root },
+  command: { transform: async (fn) => fn({ add: (command) => { warm = command } }) },
+  session: { hook: async (name, fn) => { hooks[name] = fn }, generate: async (input) => { restarts.push(input) } } })
+const run = (text, sessionID = "s") => warm.execute({ sessionID, prompt: { text } })
 const request = async (kind, content, { sessionID = "s", providerID = "9router" } = {}) => {
   const event = { kind, sessionID, model: { providerID, id: "Top" }, request: new Request("http://router.test:1234/v1/chat/completions", {
     method: "POST", headers: { authorization: "Bearer normal-key", "content-type": "application/json" },
@@ -121,6 +125,54 @@ try {
   await skipped(await request("generate", PROMPT), /last reply was not from Claude/)
   await reply(second, "gpt-test")
   await skipped(await request("generate", PROMPT), /last reply was not from Claude/)
+
+  // /warm
+  await assert.rejects(run("1h"), /answered by Claude first/)
+  await reply(await request("primary", "hello"), "claude-test")
+  for (const bad of ["", "0m", "1d", "soon"]) await assert.rejects(run(bad), /usage/)
+  await config({ warming: { prompt: PROMPT, duration: "900000 millis", interval: "285000 millis" } })
+  const restart = await request("generate", "[warm-restart] Reply with exactly: OK")
+  assert.equal(restart.request.headers.get("authorization"), "Bearer warm-key") // Routed like a warming ping.
+
+  const real = { now: Date.now, setTimeout, clearTimeout }
+  let clock = now
+  let timer
+  Date.now = () => clock
+  // Only /warm's timers are faked; the config read spawns a process with its own.
+  globalThis.setTimeout = (fn, ms, ...rest) => (ms > 10_000 ? (timer = { fn, ms }) : real.setTimeout(fn, ms, ...rest))
+  globalThis.clearTimeout = (id) => (id && id === timer ? (timer = undefined) : real.clearTimeout(id))
+  const fire = () => {
+    const { fn, ms } = timer
+    timer = undefined
+    clock += ms
+    fn()
+  }
+  try {
+    for (const time of ["1h", "5h"]) { // 5h is capped to 1h.
+      const start = clock
+      restarts.length = 0
+      await run(time)
+      const at = [0]
+      while (timer) { fire(); at.push((clock - start) / 60_000) }
+      assert.deepEqual(at, [0, 19, 38, 45])
+      assert.equal(restarts.length, 4)
+    }
+    await run("10m") // Shorter than one window: a single restart.
+    assert.equal(timer, undefined)
+    await run("1h")
+    await run("off")
+    assert.equal(timer, undefined)
+    await run("1h")
+    await request("primary", "next message")
+    assert.equal(timer, undefined)
+    await reply(await request("primary", "hello"), "claude-test")
+    await run("1h")
+    cleanup()
+    assert.equal(timer, undefined)
+  } finally {
+    Date.now = real.now
+    Object.assign(globalThis, { setTimeout: real.setTimeout, clearTimeout: real.clearTimeout })
+  }
 } finally {
   globalThis.fetch = realFetch
   await rm(root, { recursive: true, force: true })
