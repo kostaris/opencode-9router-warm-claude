@@ -1,6 +1,6 @@
 // node check.mjs
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin, { claudeTarget, servedModel } from "./index.js"
@@ -8,9 +8,14 @@ import plugin, { claudeTarget, servedModel } from "./index.js"
 const PROMPT = "keep warm"
 const TARGET = "cc/claude-test(medium)"
 const root = await mkdtemp(join(tmpdir(), "9router-warm-claude-"))
-await mkdir(join(root, "opencode"))
-await writeFile(join(root, "opencode", "opencode.json"), JSON.stringify({ warming: { prompt: PROMPT } }))
-process.env.XDG_CONFIG_HOME = root
+// Stands in for `opencode debug config`, which the plugin runs through process.execPath.
+const cli = join(root, "opencode")
+const output = join(root, "config.json")
+await writeFile(cli, `#!/bin/sh\n[ "$*" = "debug config" ] && cat '${output}'\n`, { mode: 0o755 })
+process.execPath = cli
+const config = (...documents) => writeFile(output, JSON.stringify(documents.map((info) => ({ type: "document", info }))))
+// Later layers override earlier ones; documents without `warming` don't.
+await config({ warming: { prompt: "global" } }, { warming: { prompt: PROMPT } }, {})
 
 const now = Date.now()
 const at = (minutes) => new Date(now + minutes * 60_000).toISOString()
@@ -50,18 +55,9 @@ assert.equal(await servedModel(sse({ model: "claude-test(low)" })), "claude-test
 assert.equal(await servedModel(sse({ text: '"model":"claude-fake"' }, { model: "gpt-test" })), "gpt-test")
 assert.equal(await servedModel(sse({ text: "none" })), undefined)
 
-// Setup fails loudly when the prompt is missing
-process.env.XDG_CONFIG_HOME = join(root, "missing")
-await assert.rejects(plugin.setup({ options: { enabled: true } }), /cannot read .*opencode\.json.*ENOENT/)
-await mkdir(join(root, "empty", "opencode"), { recursive: true })
-await writeFile(join(root, "empty", "opencode", "opencode.json"), '{"warming":true}')
-process.env.XDG_CONFIG_HOME = join(root, "empty")
-await assert.rejects(plugin.setup({ options: { enabled: true } }), /set warming\.prompt/)
-process.env.XDG_CONFIG_HOME = root
-
 // Hooks
 const hooks = {}
-await plugin.setup({ options: { enabled: true, apiKey: "warm-key", dashboardToken: "cli-token" },
+await plugin.setup({ options: { enabled: true, apiKey: "warm-key", dashboardToken: "cli-token" }, location: { directory: root },
   session: { hook: async (name, fn) => { hooks[name] = fn } } })
 const request = async (kind, content, { sessionID = "s", providerID = "9router" } = {}) => {
   const event = { kind, sessionID, model: { providerID, id: "Top" }, request: new Request("http://router.test:1234/v1/chat/completions", {
@@ -106,15 +102,19 @@ try {
   await skipped(await request("generate", PROMPT), /returned 401/)
   data = fresh()
 
-  // Config broken after startup: warn, and keep routing pings with the last good prompt.
+  // Unreadable config: warn without quoting it, and keep routing pings with the last good prompt.
   const realWarn = console.warn
   const warnings = []
   console.warn = (message) => warnings.push(message)
-  await writeFile(join(root, "opencode", "opencode.json"), '{"warming":{},}')
+  await writeFile(output, "secret-not-json")
   assert.equal((await request("generate", PROMPT)).request.headers.get("authorization"), "Bearer warm-key")
+  await config({ warming: true })
+  assert.ok((await request("generate", PROMPT)).untouched)
   console.warn = realWarn
-  assert.match(warnings[0], /cannot read .*opencode\.json/)
-  await writeFile(join(root, "opencode", "opencode.json"), JSON.stringify({ warming: { prompt: PROMPT } }))
+  assert.match(warnings[0], /cannot read the config/)
+  assert.doesNotMatch(warnings[0], /secret/)
+  assert.match(warnings[1], /set warming\.prompt/)
+  await config({ warming: { prompt: PROMPT } })
 
   const second = await request("primary", "hello")
   await reply(first, "claude-test") // A late reply to the older request must not count.

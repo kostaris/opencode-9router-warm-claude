@@ -45,7 +45,7 @@ Add to your global `opencode.json`:
 
 ## Notes
 
-- The global config must be named `opencode.json`, contain no comments, and set `warming.prompt`. The plugin recognizes pings by that exact text, so don't override it per project.
+- Set `warming.prompt`: the plugin recognizes pings by that exact text. It reads the config OpenCode resolves (`opencode debug config`), so `opencode.jsonc`, project configs and other overrides apply.
 - Pings use tokens. The settings above send up to three per pause.
 - Your combo can contain any models, and normal prompts always work. Only Claude models served through `cc/` are warmed.
 - Pings are skipped while a model ahead of Claude in the combo may be available. The plugin can check this for `cc/`, `cx/` and `ag/` models; any other provider ahead of Claude counts as available.

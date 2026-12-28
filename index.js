@@ -1,21 +1,28 @@
-import { readFile } from "node:fs/promises"
-import { homedir } from "node:os"
-import { join } from "node:path"
+import { execFile } from "node:child_process"
 
 const CHAT_PATH = "/v1/chat/completions"
 const HORIZON = 15 * 60_000 // earlier combo entries must stay unavailable this long
 const PROVIDERS = new Map([["cc", "claude"], ["cx", "codex"], ["ag", "antigravity"]])
 const baseModel = (model) => model.replace(/\([^()]+\)$/, "")
 
-// ponytail: reads the global opencode.json only. OpenCode gives plugins no config access
-// and no warming flag; use the flag instead of the prompt once it exists.
-async function warmingPrompt() {
-  const file = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode", "opencode.json")
-  try {
-    return JSON.parse(await readFile(file, "utf8")).warming?.prompt
-  } catch (error) {
-    throw new Error(`9router-warm-claude cannot read ${file} (strict JSON: no comments or trailing commas): ${error.message}`, { cause: error })
-  }
+// OpenCode gives plugins no config access, so ask its CLI, which applies every config layer and override.
+// ponytail: one process per background request; use a plugin config API or a warming flag once either exists.
+// The output holds secrets: never log it or parser errors that may quote it.
+function warmingPrompt(directory) {
+  return new Promise((resolve, reject) => {
+    const fail = () => reject(new Error("9router-warm-claude cannot read the config with `opencode debug config`"))
+    execFile(process.execPath, ["debug", "config"], { cwd: directory, timeout: 10_000, maxBuffer: 16 << 20 }, (error, stdout) => {
+      if (error) return fail()
+      try {
+        // Like OpenCode: the last document that sets `warming` wins as a whole.
+        const warming = JSON.parse(stdout).findLast((entry) => entry.info?.warming !== undefined)?.info.warming
+        if (warming && !warming.prompt) console.warn("9router-warm-claude: set warming.prompt, or pings go through the combo")
+        resolve(warming?.prompt)
+      } catch {
+        fail()
+      }
+    })
+  })
 }
 
 function lastUserText(body) {
@@ -79,9 +86,10 @@ export default {
   async setup(ctx) {
     const { enabled, apiKey, dashboardToken } = ctx.options ?? {}
     if (enabled !== true) return
-    // Without the prompt, pings can't be recognized and would go through the combo.
-    let prompt = await warmingPrompt()
-    if (!prompt) throw new Error("set warming.prompt in the global opencode.json")
+    // Read on demand, not here: setup can run while the server is still starting.
+    let prompt
+    const readPrompt = async () =>
+      (prompt = await warmingPrompt(ctx.location.directory).catch((error) => (console.warn(error.message), prompt)))
     const sessions = new Map() // sessionID -> latest normal request: { combo, settings, model }
     const requests = new WeakMap() // Request -> the same record, so a late reply can't update a newer one
     const isRouter = (event) => event.model.providerID === "9router" && event.request.url.endsWith(CHAT_PATH)
@@ -107,9 +115,8 @@ export default {
       if (event.kind !== "generate" || !isRouter(event)) return
       const body = await event.request.clone().json().catch(() => undefined)
       const text = lastUserText(body)
-      // A config broken after startup must not let pings through the combo: keep the last good prompt.
-      prompt = await warmingPrompt().catch((error) => (console.warn(error.message), prompt))
-      if (!text || text !== prompt) return
+      // A failed read must not let pings through the combo: the last good prompt is kept.
+      if (!text || text !== (await readPrompt())) return
 
       try {
         const record = sessions.get(event.sessionID)
