@@ -11,7 +11,11 @@ const baseModel = (model) => model.replace(/\([^()]+\)$/, "")
 // and no warming flag; use the flag instead of the prompt once it exists.
 async function warmingPrompt() {
   const file = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "opencode", "opencode.json")
-  return JSON.parse(await readFile(file, "utf8")).warming?.prompt
+  try {
+    return JSON.parse(await readFile(file, "utf8")).warming?.prompt
+  } catch (error) {
+    throw new Error(`9router-warm-claude cannot read ${file} (strict JSON: no comments or trailing commas): ${error.message}`, { cause: error })
+  }
 }
 
 function lastUserText(body) {
@@ -76,7 +80,8 @@ export default {
     const { enabled, apiKey, dashboardToken } = ctx.options ?? {}
     if (enabled !== true) return
     // Without the prompt, pings can't be recognized and would go through the combo.
-    if (!(await warmingPrompt())) throw new Error("set warming.prompt in the global opencode.json")
+    let prompt = await warmingPrompt()
+    if (!prompt) throw new Error("set warming.prompt in the global opencode.json")
     const sessions = new Map() // sessionID -> latest normal request: { combo, settings, model }
     const requests = new WeakMap() // Request -> the same record, so a late reply can't update a newer one
     const isRouter = (event) => event.model.providerID === "9router" && event.request.url.endsWith(CHAT_PATH)
@@ -102,7 +107,9 @@ export default {
       if (event.kind !== "generate" || !isRouter(event)) return
       const body = await event.request.clone().json().catch(() => undefined)
       const text = lastUserText(body)
-      if (!text || text !== (await warmingPrompt().catch(() => undefined))) return
+      // A config broken after startup must not let pings through the combo: keep the last good prompt.
+      prompt = await warmingPrompt().catch((error) => (console.warn(error.message), prompt))
+      if (!text || text !== prompt) return
 
       try {
         const record = sessions.get(event.sessionID)

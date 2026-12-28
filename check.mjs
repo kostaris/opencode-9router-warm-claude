@@ -52,7 +52,7 @@ assert.equal(await servedModel(sse({ text: "none" })), undefined)
 
 // Setup fails loudly when the prompt is missing
 process.env.XDG_CONFIG_HOME = join(root, "missing")
-await assert.rejects(plugin.setup({ options: { enabled: true } }), /ENOENT/)
+await assert.rejects(plugin.setup({ options: { enabled: true } }), /cannot read .*opencode\.json.*ENOENT/)
 await mkdir(join(root, "empty", "opencode"), { recursive: true })
 await writeFile(join(root, "empty", "opencode", "opencode.json"), '{"warming":true}')
 process.env.XDG_CONFIG_HOME = join(root, "empty")
@@ -105,6 +105,16 @@ try {
   data = undefined
   await skipped(await request("generate", PROMPT), /returned 401/)
   data = fresh()
+
+  // Config broken after startup: warn, and keep routing pings with the last good prompt.
+  const realWarn = console.warn
+  const warnings = []
+  console.warn = (message) => warnings.push(message)
+  await writeFile(join(root, "opencode", "opencode.json"), '{"warming":{},}')
+  assert.equal((await request("generate", PROMPT)).request.headers.get("authorization"), "Bearer warm-key")
+  console.warn = realWarn
+  assert.match(warnings[0], /cannot read .*opencode\.json/)
+  await writeFile(join(root, "opencode", "opencode.json"), JSON.stringify({ warming: { prompt: PROMPT } }))
 
   const second = await request("primary", "hello")
   await reply(first, "claude-test") // A late reply to the older request must not count.
